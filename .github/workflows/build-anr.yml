@@ -25,7 +25,7 @@ jobs:
       - name: Download ANR addon and FSR4Mac builder
         run: |
           curl -fsSL "https://github.com/apex-compute/ANR/releases/download/FG-V.B20/anr-fg-V.B20-addon.zip" -o anr-addon.zip
-          curl -fsSL "https://github.com/pikandchute/fsr4-native-macos/archive/refs/heads/main.tar.gz" -o fsr4.tar.gz
+          curl -fsSL "https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/archive/refs/heads/main.tar.gz" -o fsr4.tar.gz
           mkdir -p fsr4-src
           tar -xzf fsr4.tar.gz --strip-components=1 -C fsr4-src
 

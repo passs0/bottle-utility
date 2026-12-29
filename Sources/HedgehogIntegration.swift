@@ -1,30 +1,83 @@
 import CryptoKit
 import Foundation
 
-/// Integrates HedgehogWSI (`masterhej/HedgehogWSI`) prebuilt patched MoltenVK
-/// and opt-in DXMT async presentation configuration into CrossOver bottles.
+/// Integrates HedgehogWSI (`masterhej/HedgehogWSI`) universal MoltenVK 1.4.3
+/// directly into CrossOver's `libMoltenVK.dylib` slots (with backup & undo) and
+/// manages opt-in `MVK_CONFIG_DECOUPLED_PRESENTATION` bottle flags.
 enum HedgehogIntegration {
     static let repo = "masterhej/HedgehogWSI"
+    private static let decoupledMarker = Data("MVK_CONFIG_DECOUPLED_PRESENTATION".utf8)
+    private static let candidateRelativePaths = [
+        "lib/x86_64/libMoltenVK.dylib",
+        "lib/aarch64/libMoltenVK.dylib",
+        "lib/libMoltenVK.dylib",
+        "lib64/libMoltenVK.dylib"
+    ]
 
     static var installRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/BottleUtility", isDirectory: true)
     }
 
-    static var managedMoltenVKURL: URL {
+    /// Legacy v2.13.x external dylib location kept only for migration/cleanup.
+    static var legacyManagedMoltenVKURL: URL {
         installRoot.appendingPathComponent("libMoltenVK.dylib")
     }
 
-    private static var versionMarkerURL: URL {
+    private static var legacyVersionMarkerURL: URL {
         installRoot.appendingPathComponent(".moltenvk_version")
     }
 
-    static var hasInstalledMoltenVK: Bool {
-        FileManager.default.fileExists(atPath: managedMoltenVKURL.path)
+    static var hasLegacyManagedInstall: Bool {
+        FileManager.default.fileExists(atPath: legacyManagedMoltenVKURL.path)
     }
 
-    static func installedMoltenVKTag() -> String {
-        guard let tag = try? String(contentsOf: versionMarkerURL, encoding: .utf8)
+    static func versionMarkerURL(in cxAppPath: String) -> URL {
+        URL(fileURLWithPath: cxAppPath)
+            .appendingPathComponent("Contents/SharedSupport/CrossOver/lib/.bottleutility_moltenvk_version")
+    }
+
+    /// Returns existing relative paths under `Contents/SharedSupport/CrossOver/` containing `libMoltenVK.dylib`.
+    static func moltenVKTargets(in cxAppPath: String) -> [String] {
+        let fm = FileManager.default
+        let sharedSupport = URL(fileURLWithPath: cxAppPath)
+            .appendingPathComponent("Contents/SharedSupport/CrossOver", isDirectory: true)
+        return candidateRelativePaths.filter { relPath in
+            fm.fileExists(atPath: sharedSupport.appendingPathComponent(relPath).path)
+        }
+    }
+
+    static func hasBackup(in cxAppPath: String) -> Bool {
+        let fm = FileManager.default
+        let backupDir = BottleUtilityViewModel.componentBackupDir(for: cxAppPath, component: "moltenvk")
+        guard fm.fileExists(atPath: backupDir) else { return false }
+        return candidateRelativePaths.contains { relPath in
+            fm.fileExists(atPath: "\(backupDir)/\(relPath)")
+        }
+    }
+
+    static func isPatched(in cxAppPath: String) -> Bool {
+        let sharedSupport = URL(fileURLWithPath: cxAppPath)
+            .appendingPathComponent("Contents/SharedSupport/CrossOver", isDirectory: true)
+        let targets = moltenVKTargets(in: cxAppPath)
+        guard !targets.isEmpty else { return false }
+
+        if FileManager.default.fileExists(atPath: versionMarkerURL(in: cxAppPath).path),
+           let firstData = try? Data(contentsOf: sharedSupport.appendingPathComponent(targets[0]), options: .mappedIfSafe),
+           firstData.range(of: decoupledMarker) != nil {
+            return true
+        }
+
+        return targets.contains { relPath in
+            guard let data = try? Data(contentsOf: sharedSupport.appendingPathComponent(relPath), options: .mappedIfSafe) else {
+                return false
+            }
+            return data.range(of: decoupledMarker) != nil
+        }
+    }
+
+    static func installedMoltenVKTag(in cxAppPath: String) -> String {
+        guard let tag = try? String(contentsOf: versionMarkerURL(in: cxAppPath), encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines),
               !tag.isEmpty else {
             return ""
@@ -58,6 +111,8 @@ enum HedgehogIntegration {
 
     static func installMoltenVK(
         from release: GitHubRelease,
+        cxAppPath: String,
+        bottlesPath: String,
         tempRoot: URL,
         download: (URL, URL) async throws -> Void,
         log: @escaping (String) async -> Void
@@ -66,6 +121,11 @@ enum HedgehogIntegration {
             $0.name.hasPrefix("libMoltenVK-") && $0.name.hasSuffix("-macos-universal.dylib")
         }) else {
             throw BottleUtilityError.message("Could not locate universal libMoltenVK dylib in HedgehogWSI \(release.tagName).")
+        }
+
+        let targets = moltenVKTargets(in: cxAppPath)
+        guard !targets.isEmpty else {
+            throw BottleUtilityError.message("Could not locate libMoltenVK.dylib inside \(URL(fileURLWithPath: cxAppPath).lastPathComponent).")
         }
 
         let fm = FileManager.default
@@ -89,30 +149,106 @@ enum HedgehogIntegration {
             await log("Warning: SHA256SUMS.txt not present in \(release.tagName); skipping checksum verification.")
         }
 
-        try fm.createDirectory(at: installRoot, withIntermediateDirectories: true)
-        if fm.fileExists(atPath: managedMoltenVKURL.path) {
-            try fm.removeItem(at: managedMoltenVKURL)
-        }
-        try fm.copyItem(at: stagingURL, to: managedMoltenVKURL)
-        _ = try? BottleUtilityViewModel.runTool("/usr/bin/xattr", arguments: ["-c", managedMoltenVKURL.path])
-        try? release.tagName.write(to: versionMarkerURL, atomically: true, encoding: .utf8)
-    }
+        _ = try? BottleUtilityViewModel.runTool("/usr/bin/xattr", arguments: ["-c", stagingURL.path])
+        try BottleUtilityViewModel.runTool(
+            "/usr/bin/codesign",
+            arguments: ["--force", "--sign", "-", "--timestamp=none", stagingURL.path]
+        )
 
-    static func removeMoltenVK(bottlesPath: String) throws {
-        let fm = FileManager.default
-        let mvkPath = managedMoltenVKURL.path
-        if fm.fileExists(atPath: mvkPath) {
-            try fm.removeItem(at: managedMoltenVKURL)
+        let sharedSupport = URL(fileURLWithPath: cxAppPath)
+            .appendingPathComponent("Contents/SharedSupport/CrossOver", isDirectory: true)
+        let backupRoot = URL(fileURLWithPath: BottleUtilityViewModel.componentBackupDir(for: cxAppPath, component: "moltenvk"), isDirectory: true)
+
+        if !hasBackup(in: cxAppPath) {
+            await log("Backing up stock libMoltenVK.dylib (\(targets.count) target\(targets.count == 1 ? "" : "s"))...")
+            try fm.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+            for relPath in targets {
+                let srcURL = sharedSupport.appendingPathComponent(relPath)
+                let dstURL = backupRoot.appendingPathComponent(relPath)
+                try fm.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try BottleUtilityViewModel.runTool("/usr/bin/ditto", arguments: [srcURL.path, dstURL.path])
+            }
         }
-        if fm.fileExists(atPath: versionMarkerURL.path) {
-            try? fm.removeItem(at: versionMarkerURL)
+
+        for relPath in targets {
+            let dstURL = sharedSupport.appendingPathComponent(relPath)
+            await log("Patching \(relPath)...")
+            if fm.fileExists(atPath: dstURL.path) {
+                try fm.removeItem(at: dstURL)
+            }
+            try fm.copyItem(at: stagingURL, to: dstURL)
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dstURL.path)
         }
+
+        let markerURL = versionMarkerURL(in: cxAppPath)
+        try fm.createDirectory(at: markerURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try release.tagName.write(to: markerURL, atomically: true, encoding: .utf8)
+
+        // Clean up legacy v2.13.x external dylib and migrate bottle env vars.
+        cleanupLegacyFiles()
+        let legacyPath = legacyManagedMoltenVKURL.path
         for confURL in BottleUtilityViewModel.bottleConfURLs(in: bottlesPath) {
             let existing = (try? String(contentsOf: confURL, encoding: .utf8)) ?? ""
-            if existing.contains(mvkPath) {
-                try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "MVK_CONFIG_DECOUPLED_PRESENTATION", value: nil)
+            if existing.contains(legacyPath) {
                 try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "CX_LIBVULKAN", value: nil)
             }
+            try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "MVK_CONFIG_DECOUPLED_PRESENTATION", value: "1")
+        }
+    }
+
+    /// Restores stock `libMoltenVK.dylib` files from backup and clears decoupled env vars.
+    /// Returns `true` if any file inside `cxAppPath` was modified.
+    @discardableResult
+    static func restoreMoltenVK(
+        cxAppPath: String,
+        bottlesPath: String,
+        log: @escaping (String) async -> Void
+    ) async throws -> Bool {
+        let fm = FileManager.default
+        let sharedSupport = URL(fileURLWithPath: cxAppPath)
+            .appendingPathComponent("Contents/SharedSupport/CrossOver", isDirectory: true)
+        let backupRoot = URL(fileURLWithPath: BottleUtilityViewModel.componentBackupDir(for: cxAppPath, component: "moltenvk"), isDirectory: true)
+        var didModifyBundle = false
+
+        if hasBackup(in: cxAppPath) {
+            await log("Restoring stock libMoltenVK.dylib in \(URL(fileURLWithPath: cxAppPath).lastPathComponent)...")
+            for relPath in candidateRelativePaths {
+                let backedURL = backupRoot.appendingPathComponent(relPath)
+                guard fm.fileExists(atPath: backedURL.path) else { continue }
+                let targetURL = sharedSupport.appendingPathComponent(relPath)
+                try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.removeItem(at: targetURL)
+                try BottleUtilityViewModel.runTool("/usr/bin/ditto", arguments: [backedURL.path, targetURL.path])
+                didModifyBundle = true
+            }
+            try? fm.removeItem(at: backupRoot)
+        }
+
+        let markerURL = versionMarkerURL(in: cxAppPath)
+        if fm.fileExists(atPath: markerURL.path) {
+            try? fm.removeItem(at: markerURL)
+        }
+
+        cleanupLegacyFiles()
+        let legacyPath = legacyManagedMoltenVKURL.path
+        for confURL in BottleUtilityViewModel.bottleConfURLs(in: bottlesPath) {
+            let existing = (try? String(contentsOf: confURL, encoding: .utf8)) ?? ""
+            if existing.contains(legacyPath) {
+                try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "CX_LIBVULKAN", value: nil)
+            }
+            try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "MVK_CONFIG_DECOUPLED_PRESENTATION", value: nil)
+        }
+
+        return didModifyBundle
+    }
+
+    private static func cleanupLegacyFiles() {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: legacyManagedMoltenVKURL.path) {
+            try? fm.removeItem(at: legacyManagedMoltenVKURL)
+        }
+        if fm.fileExists(atPath: legacyVersionMarkerURL.path) {
+            try? fm.removeItem(at: legacyVersionMarkerURL)
         }
     }
 }

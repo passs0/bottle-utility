@@ -1,8 +1,8 @@
 import Foundation
 
-/// Integrates FSR4Mac (`pikandchute/fsr4-native-macos`) into CrossOver and its bottles.
+/// Integrates FSR4Mac (`UzenUPoZiTiV4ik/fsr4-native-macos`) into CrossOver and its bottles.
 enum FSR4Integration {
-    static let repo = "pikandchute/fsr4-native-macos"
+    static let repo = "UzenUPoZiTiV4ik/fsr4-native-macos"
     private static let hookName = "libfsr4hook.dylib"
     private static let loadCommandString = "@loader_path/libfsr4hook.dylib"
     private static let loadCommandData = Data(loadCommandString.utf8)
@@ -21,15 +21,30 @@ enum FSR4Integration {
         var displayName: String {
             switch self {
             case .auto: return "Auto (Panel Default)"
-            case .full: return "Full (4.1.2 Exact)"
+            case .full: return "Full (4.1.1)"
             case .lite: return "Lite (4.1.2 INT8)"
-            case .reducedGrid: return "Reduced Grid (Lossy)"
-            case .liteLossy: return "Lite Lossy"
+            case .reducedGrid: return "Full Reduced Grid (4.1.1)"
+            case .liteLossy: return "Lite Reduced Grid (4.1.2)"
             }
         }
 
         var envValue: String? {
             self == .auto ? nil : rawValue
+        }
+
+        var fsrVersionEnvValue: String? {
+            switch self {
+            case .auto: return nil
+            case .full, .reducedGrid: return "4.1.1"
+            case .lite, .liteLossy: return "4.1.2"
+            }
+        }
+
+        var lossyGridEnvValue: String? {
+            switch self {
+            case .reducedGrid, .liteLossy: return "1"
+            case .auto, .full, .lite: return nil
+            }
         }
 
         static func from(envValue: String?) -> FSR4ModelOption {
@@ -48,7 +63,9 @@ enum FSR4Integration {
         "FSR4_COMPILE",
         "FSR4_HOOK_LOG",
         "FSR4_PANEL",
+        "FSR4_VERSION",
         "FSR4_PROFILE",
+        "FSR4_LOSSY_GRID",
         "FSR4_MODEL",
         "FSR4_FG",
         "FSR4_FRAMEWORK",
@@ -144,7 +161,7 @@ enum FSR4Integration {
         }
 
         let addonURL = URL(string: "https://github.com/apex-compute/ANR/releases/download/FG-V.B20/anr-fg-V.B20-addon.zip")!
-        let fsr4RepoURL = URL(string: "https://github.com/pikandchute/fsr4-native-macos/archive/refs/heads/main.tar.gz")!
+        let fsr4RepoURL = URL(string: "https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/archive/refs/heads/main.tar.gz")!
 
         await log("Downloading ANR FG-V.B20 addon...")
         let (addonTmp, addonResp) = try await URLSession.shared.download(from: addonURL)
@@ -326,6 +343,46 @@ enum FSR4Integration {
         return false
     }
 
+    /// Returns the Mach-O slice architectures (`arm64`, `x86_64`) present in a thin or universal binary.
+    static func machOArchitectures(at binaryURL: URL) -> [String] {
+        guard let bytes = try? Data(contentsOf: binaryURL, options: .mappedIfSafe),
+              bytes.count >= 8 else { return [] }
+
+        func readU32LE(_ offset: Int) -> UInt32? {
+            guard offset >= 0, offset + 4 <= bytes.count else { return nil }
+            return bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+        }
+        func readU32BE(_ offset: Int) -> UInt32? {
+            guard offset >= 0, offset + 4 <= bytes.count else { return nil }
+            return bytes.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+        }
+        func archName(for cpu: UInt32) -> String? {
+            switch cpu {
+            case 0x01000007: return "x86_64"
+            case 0x0100000c: return "arm64"
+            default: return nil
+            }
+        }
+
+        let topBE = readU32BE(0)
+        if topBE == 0xcafebabe || topBE == 0xcafebabf {
+            let is64 = (topBE == 0xcafebabf)
+            let count = Int(readU32BE(4) ?? 0)
+            let stride = is64 ? 32 : 20
+            var result: [String] = []
+            for index in 0..<count {
+                let entry = 8 + index * stride
+                guard let cpu = readU32BE(entry), let name = archName(for: cpu), !result.contains(name) else { continue }
+                result.append(name)
+            }
+            return result
+        }
+        if readU32LE(0) == 0xfeedfacf, let cpu = readU32LE(4), let name = archName(for: cpu) {
+            return [name]
+        }
+        return []
+    }
+
     /// Injects `LC_LOAD_DYLIB @loader_path/libfsr4hook.dylib` into a staged `D3DMetal` Mach-O binary (thin or universal) and ad-hoc signs it.
     static func patchD3DMetalBinary(at binaryURL: URL) throws {
         var bytes = try Data(contentsOf: binaryURL)
@@ -366,7 +423,8 @@ enum FSR4Integration {
             let size = try readUInt32LE(base + 20)
             let headerEnd = base + 32 + size
             var cursor = base + 32
-            var textFileOffset = 0
+            var firstContent = sliceSize
+            var hasText = false
 
             for _ in 0..<count {
                 let cmd = try readUInt32LE(cursor)
@@ -377,8 +435,13 @@ enum FSR4Integration {
                     guard 72 + 80 * sectionCount <= length else { throw invalid }
                     for index in 0..<sectionCount {
                         let section = cursor + 72 + index * 80
+                        let sectionOffset = try readUInt32LE(section + 48)
+                        if sectionOffset > 0 {
+                            firstContent = min(firstContent, sectionOffset)
+                        }
                         if bytes[section..<(section + 7)].elementsEqual("__text\0".utf8) {
-                            textFileOffset = try readUInt32LE(section + 48)
+                            guard sectionOffset > 0, sectionOffset < sliceSize else { throw invalid }
+                            hasText = true
                         }
                     }
                 }
@@ -386,14 +449,14 @@ enum FSR4Integration {
             }
 
             let commandLength = (24 + loadCommandData.count + 8) & ~7
-            let textOffset = base + textFileOffset
+            let firstContentOffset = base + firstContent
             guard cursor == headerEnd,
-                  textFileOffset > 0,
-                  textOffset <= sliceEnd else {
+                  hasText,
+                  firstContentOffset <= sliceEnd else {
                 throw invalid
             }
 
-            guard headerEnd + commandLength <= textOffset,
+            guard headerEnd + commandLength <= firstContentOffset,
                   bytes[headerEnd..<(headerEnd + commandLength)].allSatisfy({ $0 == 0 }) else {
                 if required { throw invalid }
                 return
@@ -418,19 +481,19 @@ enum FSR4Integration {
             let is64 = (topMagicBE == 0xcafebabf)
             let archCount = Int(try readUInt32BE(4))
             let archStride = is64 ? 32 : 20
-            var patchedX86 = false
+            var patchedAny = false
 
             for index in 0..<archCount {
                 let entry = 8 + index * archStride
                 let cpu = Int(try readUInt32BE(entry))
                 let sliceOffset = is64 ? Int(try readUInt64BE(entry + 8)) : Int(try readUInt32BE(entry + 8))
                 let sliceSize = is64 ? Int(try readUInt64BE(entry + 16)) : Int(try readUInt32BE(entry + 12))
-                let isX86 = (cpu == 0x01000007)
-                try patchSlice(base: sliceOffset, sliceSize: sliceSize, required: isX86)
-                if isX86 { patchedX86 = true }
+                let isSupported = (cpu == 0x01000007 || cpu == 0x0100000c)
+                try patchSlice(base: sliceOffset, sliceSize: sliceSize, required: isSupported)
+                if isSupported { patchedAny = true }
             }
 
-            guard patchedX86 else { throw invalid }
+            guard patchedAny else { throw invalid }
         } else {
             try patchSlice(base: 0, sliceSize: bytes.count, required: true)
         }
@@ -508,9 +571,18 @@ enum FSR4Integration {
             try BottleUtilityViewModel.runTool("/usr/bin/codesign", arguments: ["--verify", "--strict", "--all-architectures", file.path])
         }
 
-        if fm.fileExists(atPath: dlopenTest.path), canRunIntelProbe() {
-            await log("Running Rosetta Intel loader verification (dlopen_test)...")
-            try BottleUtilityViewModel.runTool(dlopenTest.path, arguments: [stagedBinary.path, "--require-hook"])
+        if fm.fileExists(atPath: dlopenTest.path) {
+            for arch in machOArchitectures(at: stagedBinary) {
+                if arch == "x86_64" && !canRunIntelProbe() {
+                    await log("Skipping x86_64 loader verification because Rosetta is unavailable.")
+                    continue
+                }
+                await log("Running \(arch) loader verification (dlopen_test)...")
+                try BottleUtilityViewModel.runTool(
+                    "/usr/bin/arch",
+                    arguments: ["-\(arch)", dlopenTest.path, stagedBinary.path, "--require-hook"]
+                )
+            }
         }
 
         // Install runtime assets & panel into ~/Library/Application Support/fsr4-native-macos
@@ -542,8 +614,14 @@ enum FSR4Integration {
         if enablePanel {
             bottleSettings["FSR4_PANEL"] = "1"
         }
+        if let versionVal = profile.fsrVersionEnvValue {
+            bottleSettings["FSR4_VERSION"] = versionVal
+        }
         if let profileVal = profile.envValue {
             bottleSettings["FSR4_PROFILE"] = profileVal
+        }
+        if let gridVal = profile.lossyGridEnvValue {
+            bottleSettings["FSR4_LOSSY_GRID"] = gridVal
         }
         if enableANR && hasANRRuntime {
             bottleSettings["FSR4_FG"] = "anr"
@@ -579,7 +657,11 @@ enum FSR4Integration {
                 try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "FSR4_PANEL", value: nil)
             }
             if profile == .auto {
+                try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "FSR4_VERSION", value: nil)
                 try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "FSR4_PROFILE", value: nil)
+                try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "FSR4_LOSSY_GRID", value: nil)
+            } else if profile.lossyGridEnvValue == nil {
+                try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "FSR4_LOSSY_GRID", value: nil)
             }
             if !(enableANR && hasANRRuntime) {
                 try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "FSR4_FG", value: nil)

@@ -43,8 +43,8 @@ struct ComponentStatus {
     var avxAndMsyncEnabled: Bool = false
     var fullscreenCursorLockEnabled: Bool = false
     var decoupledMoltenVKEnabled: Bool = false
-    var dxmtAsyncPresentEnabled: Bool = false
     var hasPatchedMoltenVK: Bool = false
+    var hasMoltenVKBackup: Bool = false
     var moltenVKInstalledTag: String = ""
     var latestMoltenVKTag: String? = nil
     var moltenVKVersion: String = "Not Installed"
@@ -169,7 +169,7 @@ struct ComponentStatus {
     }
 
     var hasAnyUndoablePatch: Bool {
-        hasFSR4 || hasANRRuntime || hasDXMTBackup || hasDXVKBackup || hasGStreamerBackup || hasD3DMetalBackup || hasPatchedMoltenVK || hasAudioFollow || hasUE5Apple7
+        hasFSR4 || hasANRRuntime || hasDXMTBackup || hasDXVKBackup || hasGStreamerBackup || hasD3DMetalBackup || hasMoltenVKBackup || hasPatchedMoltenVK || hasAudioFollow || hasUE5Apple7
     }
 
     var isReady: Bool {
@@ -276,7 +276,6 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var toggleGameMode = true
     @Published var toggleFullscreenCursorLock = false
     @Published var toggleDecoupledMoltenVK = false
-    @Published var toggleDXMTAsyncPresent = true
     @Published var toggleAudioFollow = false
     @Published var toggleUE5Apple7 = false
     @Published var toggleFSR4Panel = false
@@ -363,7 +362,6 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.enableAVXAndMSync = immediate.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = immediate.fullscreenCursorLockEnabled
                 self.toggleDecoupledMoltenVK = immediate.decoupledMoltenVKEnabled
-                self.toggleDXMTAsyncPresent = immediate.dxmtAsyncPresentEnabled
                 self.toggleAudioFollow = immediate.audioFollowEnabled
                 self.toggleUE5Apple7 = immediate.ue5Apple7Enabled
                 self.toggleFSR4Panel = immediate.fsr4PanelEnabled
@@ -430,7 +428,6 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.enableAVXAndMSync = next.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = next.fullscreenCursorLockEnabled
                 self.toggleDecoupledMoltenVK = next.decoupledMoltenVKEnabled
-                self.toggleDXMTAsyncPresent = next.dxmtAsyncPresentEnabled
                 self.toggleAudioFollow = next.audioFollowEnabled
                 self.toggleUE5Apple7 = next.ue5Apple7Enabled
                 self.toggleFSR4Panel = next.fsr4PanelEnabled
@@ -538,28 +535,7 @@ final class BottleUtilityViewModel: ObservableObject {
         next.latestAudioFollowTag = latestAudioFollowTag
         next.latestUE5Apple7Tag = latestUE5Apple7Tag
         next.crossoverExists = fm.fileExists(atPath: cxAppPath)
-        next.hasPatchedMoltenVK = HedgehogIntegration.hasInstalledMoltenVK
-        if next.hasPatchedMoltenVK {
-            next.moltenVKInstalledTag = HedgehogIntegration.installedMoltenVKTag()
-            if next.moltenVKInstalledTag.isEmpty {
-                if let latest = latestMoltenVKTag {
-                    next.moltenVKVersion = "Installed (v\(ComponentStatus.normalizeTag(latest)) available)"
-                } else {
-                    next.moltenVKVersion = "Installed"
-                }
-            } else {
-                let displayTag = "v\(ComponentStatus.normalizeTag(next.moltenVKInstalledTag))"
-                if next.moltenVKNeedsUpdate, let latest = latestMoltenVKTag {
-                    next.moltenVKVersion = "\(displayTag) (v\(ComponentStatus.normalizeTag(latest)) available)"
-                } else {
-                    next.moltenVKVersion = displayTag
-                }
-            }
-        } else if let latest = latestMoltenVKTag {
-            next.moltenVKVersion = "Not Installed (v\(ComponentStatus.normalizeTag(latest)) available)"
-        } else {
-            next.moltenVKVersion = "Not Installed"
-        }
+        next.moltenVKVersion = "Not Found"
 
         let audioSpec = BottlePluginIntegration.audioFollow
         next.hasAudioFollow = BottlePluginIntegration.isInstalled(audioSpec)
@@ -611,9 +587,6 @@ final class BottleUtilityViewModel: ObservableObject {
                     }
                     if content.contains("\"MVK_CONFIG_DECOUPLED_PRESENTATION\" = \"1\"") {
                         next.decoupledMoltenVKEnabled = true
-                    }
-                    if content.contains("\"DXMT_ASYNC_PRESENT\" = \"1\"") {
-                        next.dxmtAsyncPresentEnabled = true
                     }
                     if BottlePluginIntegration.bottleHasDyldLibrary(confContent: content, dylibPath: audioDylibPath) {
                         next.audioFollowEnabled = true
@@ -754,6 +727,35 @@ final class BottleUtilityViewModel: ObservableObject {
                 }
             } else {
                 next.dxvkVersion = "Missing"
+            }
+
+            let mvkTargets = HedgehogIntegration.moltenVKTargets(in: cxAppPath)
+            next.hasMoltenVKBackup = HedgehogIntegration.hasBackup(in: cxAppPath)
+            next.hasPatchedMoltenVK = HedgehogIntegration.isPatched(in: cxAppPath)
+            if next.hasPatchedMoltenVK {
+                next.moltenVKInstalledTag = HedgehogIntegration.installedMoltenVKTag(in: cxAppPath)
+                if next.moltenVKInstalledTag.isEmpty {
+                    if let latest = latestMoltenVKTag {
+                        next.moltenVKVersion = "Patched (v\(ComponentStatus.normalizeTag(latest)) available)"
+                    } else {
+                        next.moltenVKVersion = "Patched"
+                    }
+                } else {
+                    let displayTag = "v\(ComponentStatus.normalizeTag(next.moltenVKInstalledTag))"
+                    if next.moltenVKNeedsUpdate, let latest = latestMoltenVKTag {
+                        next.moltenVKVersion = "\(displayTag) (v\(ComponentStatus.normalizeTag(latest)) available)"
+                    } else {
+                        next.moltenVKVersion = displayTag
+                    }
+                }
+            } else if !mvkTargets.isEmpty {
+                if let latest = latestMoltenVKTag {
+                    next.moltenVKVersion = "Stock (v\(ComponentStatus.normalizeTag(latest)) available)"
+                } else {
+                    next.moltenVKVersion = "Stock (Builtin)"
+                }
+            } else {
+                next.moltenVKVersion = "Not Found"
             }
 
             let wineGstPaths = [
@@ -1015,6 +1017,25 @@ final class BottleUtilityViewModel: ObservableObject {
                 }
             }
 
+            if doMvk {
+                if current.isMoltenVKUpToDate {
+                    await self.log("[Skip] HedgehogWSI MoltenVK is already up to date (\(current.moltenVKVersion)).")
+                } else {
+                    await self.log("Resolving latest HedgehogWSI release from \(HedgehogIntegration.repo)...")
+                    let release = try await self.fetchLatestGitHubRelease(repo: HedgehogIntegration.repo)
+                    try await HedgehogIntegration.installMoltenVK(
+                        from: release,
+                        cxAppPath: cxPath,
+                        bottlesPath: btlPath,
+                        tempRoot: tempRoot,
+                        download: { url, dest in try await self.downloadFile(from: url, to: dest) },
+                        log: { message in await self.log(message) }
+                    )
+                    await self.log("HedgehogWSI MoltenVK \(release.tagName) installed in-place and Decoupled MoltenVK enabled in bottles.")
+                    didModifyBundle = true
+                }
+            }
+
             if doPerf {
                 await self.log("Ensuring WINEMSYNC=1 and ROSETTA_ADVERTISE_AVX=1 on existing bottles...")
                 for confURL in Self.bottleConfURLs(in: btlPath) {
@@ -1070,27 +1091,6 @@ final class BottleUtilityViewModel: ObservableObject {
                 } else {
                     try await FSR4Integration.installANRRuntime { message in
                         await self.log(message)
-                    }
-                }
-            }
-
-            if doMvk {
-                if current.isMoltenVKUpToDate {
-                    await self.log("[Skip] HedgehogWSI MoltenVK is already up to date (\(current.moltenVKVersion)).")
-                } else {
-                    await self.log("Resolving latest HedgehogWSI release from \(HedgehogIntegration.repo)...")
-                    let release = try await self.fetchLatestGitHubRelease(repo: HedgehogIntegration.repo)
-                    try await HedgehogIntegration.installMoltenVK(
-                        from: release,
-                        tempRoot: tempRoot,
-                        download: { url, dest in try await self.downloadFile(from: url, to: dest) },
-                        log: { message in await self.log(message) }
-                    )
-                    await self.log("HedgehogWSI MoltenVK \(release.tagName) installed. Enabling Decoupled MoltenVK in existing bottles...")
-                    let mvkPath = HedgehogIntegration.managedMoltenVKURL.path
-                    for confURL in Self.bottleConfURLs(in: btlPath) {
-                        try Self.updateBottleEnvVar(at: confURL, key: "MVK_CONFIG_DECOUPLED_PRESENTATION", value: "1")
-                        try Self.updateBottleEnvVar(at: confURL, key: "CX_LIBVULKAN", value: mvkPath)
                     }
                 }
             }
@@ -1179,13 +1179,22 @@ final class BottleUtilityViewModel: ObservableObject {
         }
     }
 
-    func removeMoltenVK() {
+    func restoreMoltenVK() {
+        let cxPath = cxAppPath
+        let cxName = selectedCrossOverName
         let btlPath = bottlesPath
         activeTab = .maintenance
         performBackgroundTask {
-            await self.log("Removing HedgehogWSI patched MoltenVK...")
-            try HedgehogIntegration.removeMoltenVK(bottlesPath: btlPath)
-            await self.log("[OK] HedgehogWSI MoltenVK removed.")
+            await self.terminateCrossOverProcesses(cxAppPath: cxPath)
+            let modified = try await HedgehogIntegration.restoreMoltenVK(
+                cxAppPath: cxPath,
+                bottlesPath: btlPath,
+                log: { message in await self.log(message) }
+            )
+            if modified {
+                try Self.clearQuarantineAndSign(appPath: cxPath)
+            }
+            await self.log("[OK] Restored stock MoltenVK in \(cxName).")
         }
     }
 
@@ -1241,9 +1250,9 @@ final class BottleUtilityViewModel: ObservableObject {
                 try FSR4Integration.removeANRRuntime(bottlesPath: btlPath)
                 await self.log("Removed ANR Frame Generation runtime.")
             }
-            if HedgehogIntegration.hasInstalledMoltenVK {
-                try HedgehogIntegration.removeMoltenVK(bottlesPath: btlPath)
-                await self.log("Removed HedgehogWSI patched MoltenVK.")
+            if HedgehogIntegration.hasBackup(in: cxPath) || HedgehogIntegration.isPatched(in: cxPath) || HedgehogIntegration.hasLegacyManagedInstall {
+                try await HedgehogIntegration.restoreMoltenVK(cxAppPath: cxPath, bottlesPath: btlPath, log: { await self.log($0) })
+                await self.log("Restored stock MoltenVK.")
             }
             if BottlePluginIntegration.isInstalled(BottlePluginIntegration.audioFollow) {
                 try BottlePluginIntegration.remove(BottlePluginIntegration.audioFollow, bottlesPath: btlPath)
@@ -1335,7 +1344,6 @@ final class BottleUtilityViewModel: ObservableObject {
         let enableAVX = enableAVXAndMSync
         let enableCursorLock = toggleFullscreenCursorLock
         let enableDecoupledMVK = toggleDecoupledMoltenVK
-        let enableDXMTAsync = toggleDXMTAsyncPresent
         let enableAudioFollow = toggleAudioFollow
         let enableUE5Apple7 = toggleUE5Apple7
         let enableFSR4Panel = toggleFSR4Panel
@@ -1384,22 +1392,13 @@ final class BottleUtilityViewModel: ObservableObject {
                 try Self.updateBottleEnvVar(at: confURL, key: "WINEMSYNC", value: enableAVX ? "1" : nil)
                 try Self.updateBottleEnvVar(at: confURL, key: "ROSETTA_ADVERTISE_AVX", value: enableAVX ? "1" : nil)
 
-                let managedMVKURL = FileManager.default.homeDirectoryForCurrentUser
-                    .appendingPathComponent("Library/Application Support/BottleUtility/libMoltenVK.dylib")
-                let hasManagedMVK = FileManager.default.fileExists(atPath: managedMVKURL.path)
-                if hasManagedMVK {
-                    try Self.updateBottleEnvVar(at: confURL, key: "MVK_CONFIG_DECOUPLED_PRESENTATION", value: enableDecoupledMVK ? "1" : nil)
-                    if enableDecoupledMVK {
-                        try Self.updateBottleEnvVar(at: confURL, key: "CX_LIBVULKAN", value: managedMVKURL.path)
-                    } else if existing.contains(managedMVKURL.path) {
-                        try Self.updateBottleEnvVar(at: confURL, key: "CX_LIBVULKAN", value: nil)
-                    }
-                } else if existing.contains(managedMVKURL.path) {
-                    try Self.updateBottleEnvVar(at: confURL, key: "MVK_CONFIG_DECOUPLED_PRESENTATION", value: nil)
+                let legacyMVKPath = HedgehogIntegration.legacyManagedMoltenVKURL.path
+                if existing.contains(legacyMVKPath) {
                     try Self.updateBottleEnvVar(at: confURL, key: "CX_LIBVULKAN", value: nil)
                 }
-
-                try Self.updateBottleEnvVar(at: confURL, key: "DXMT_ASYNC_PRESENT", value: enableDXMTAsync ? "1" : nil)
+                if HedgehogIntegration.isPatched(in: cxPath) {
+                    try Self.updateBottleEnvVar(at: confURL, key: "MVK_CONFIG_DECOUPLED_PRESENTATION", value: enableDecoupledMVK ? "1" : nil)
+                }
 
                 let audioPath = BottlePluginIntegration.dylibURL(for: BottlePluginIntegration.audioFollow).path
                 let apple7Path = BottlePluginIntegration.dylibURL(for: BottlePluginIntegration.ue5Apple7).path
@@ -1425,7 +1424,9 @@ final class BottleUtilityViewModel: ObservableObject {
 
                 if FSR4Integration.isInstalled(cxAppPath: cxPath, gptkSubdir: gptkSubdir) {
                     try Self.updateBottleEnvVar(at: confURL, key: "FSR4_PANEL", value: enableFSR4Panel ? "1" : nil)
+                    try Self.updateBottleEnvVar(at: confURL, key: "FSR4_VERSION", value: selectedFSR4Profile.fsrVersionEnvValue)
                     try Self.updateBottleEnvVar(at: confURL, key: "FSR4_PROFILE", value: selectedFSR4Profile.envValue)
+                    try Self.updateBottleEnvVar(at: confURL, key: "FSR4_LOSSY_GRID", value: selectedFSR4Profile.lossyGridEnvValue)
                     try Self.updateBottleEnvVar(at: confURL, key: "FSR4_FG", value: enableFSR4ANR ? "anr" : nil)
                 }
 
@@ -1655,8 +1656,7 @@ final class BottleUtilityViewModel: ObservableObject {
         return try JSONDecoder().decode(GitHubRelease.self, from: data)
     }
 
-    // pikandchute/fsr4-native-macos v5.0+ switched to OmniScale / MFXSwitchRuntime (.pkg installer).
-    // Resolve the newest release that still ships the compatible FSR4-Mac-*.zip CrossOver payload.
+    // Resolve the newest upstream FSR4Mac release shipping a compatible FSR4-Mac-*.zip payload.
     nonisolated private func fetchLatestFSR4MacRelease() async throws -> GitHubRelease {
         guard let url = URL(string: "https://api.github.com/repos/\(FSR4Integration.repo)/releases?per_page=30") else {
             throw BottleUtilityError.message("Invalid GitHub repository: \(FSR4Integration.repo)")
@@ -2077,7 +2077,7 @@ private enum UndoAction: String, Identifiable {
         case .gstreamer: return "Undo GStreamer + FFmpeg Patch?"
         case .fsr4: return "Undo FSR 4 (FSR4Mac) Patch?"
         case .anr: return "Undo ANR Frame Generation?"
-        case .moltenvk: return "Remove HedgehogWSI MoltenVK?"
+        case .moltenvk: return "Undo MoltenVK Patch?"
         case .d3dmetal: return "Restore Stock Apple D3DMetal?"
         case .all: return "Undo All Bottle Utility Patches?"
         }
@@ -2094,7 +2094,7 @@ private enum UndoAction: String, Identifiable {
         case .gstreamer: return "Restores the backed-up stock GStreamer runtime and winegstreamer.so in \(crossOverName)."
         case .fsr4: return "Restores the original D3DMetal binary in \(crossOverName) and removes FSR4_* keys from your bottles."
         case .anr: return "Removes the compiled ANR Frame Generation runtime and clears FSR4_FG from your bottles."
-        case .moltenvk: return "Removes the managed HedgehogWSI libMoltenVK.dylib and disables Decoupled MoltenVK in your bottles."
+        case .moltenvk: return "Restores the backed-up stock libMoltenVK.dylib in \(crossOverName) and disables Decoupled MoltenVK in your bottles."
         case .d3dmetal: return "Replaces the custom GPTK runtime in \(crossOverName) with your backed-up stock D3DMetal (\(d3dMetalBackupVersion)) and clears D3DMetal shader caches."
         case .all: return "Restores backed-up stock DXMT, DXVK, GStreamer, and D3DMetal in \(crossOverName), and removes FSR 4, ANR, HedgehogWSI MoltenVK, NotProton Audio, and UE5 Apple7 runtimes."
         }
@@ -2184,7 +2184,7 @@ struct ContentView: View {
                 case .gstreamer: vm.restoreGStreamer()
                 case .fsr4: vm.restoreFSR4()
                 case .anr: vm.removeANR()
-                case .moltenvk: vm.removeMoltenVK()
+                case .moltenvk: vm.restoreMoltenVK()
                 case .d3dmetal: vm.restoreD3DMetal()
                 case .all: vm.undoAllPatches()
                 }
@@ -2305,7 +2305,7 @@ struct ContentView: View {
                     isOn: $vm.updateFSR4,
                     disabled: !FSR4Integration.isSupportedMacOS,
                     undoAction: vm.status.hasFSR4 ? .fsr4 : nil,
-                    help: "Downloads pikandchute/fsr4-native-macos, patches D3DMetal.framework, and enables DLSS-to-FSR4 upscaling in bottles (requires macOS 26+)."
+                    help: "Downloads UzenUPoZiTiV4ik/fsr4-native-macos (FSR 4.1.1 Full & 4.1.2 INT8 Lite), patches D3DMetal.framework, and enables DLSS-to-FSR4 upscaling in bottles (requires macOS 26+)."
                 )
                 patchRow(
                     "ANR Frame Gen (2×/3×)",
@@ -2319,12 +2319,12 @@ struct ContentView: View {
                 )
                 patchRow(
                     "HedgehogWSI MoltenVK",
-                    subtitle: "Decoupled VSync-off Vulkan / DX9 / DXVK",
+                    subtitle: "Vulkan 1.4 + decoupled VSync-off",
                     statusText: vm.status.moltenVKVersion,
                     ok: vm.status.isMoltenVKUpToDate,
                     isOn: $vm.updateMoltenVK,
-                    undoAction: vm.status.hasPatchedMoltenVK ? .moltenvk : nil,
-                    help: "Downloads and SHA-256 verifies the latest universal libMoltenVK.dylib from masterhej/HedgehogWSI into Application Support/BottleUtility and enables Decoupled MoltenVK in bottles (VSync-off Vulkan/DX9/DXVK)."
+                    undoAction: (vm.status.hasMoltenVKBackup || vm.status.hasPatchedMoltenVK) ? .moltenvk : nil,
+                    help: "Downloads and SHA-256 verifies universal libMoltenVK.dylib (MoltenVK 1.4.3) from masterhej/HedgehogWSI, backs up stock libMoltenVK.dylib, patches CrossOver in-place, and enables Decoupled MoltenVK (VSync Off) in bottles."
                 )
                 patchRow(
                     "NotProton Audio",
@@ -2403,8 +2403,8 @@ struct ContentView: View {
                             if vm.status.hasANRRuntime {
                                 Button("Remove ANR Frame Gen…") { pendingUndo = .anr }
                             }
-                            if vm.status.hasPatchedMoltenVK {
-                                Button("Remove HedgehogWSI MoltenVK…") { pendingUndo = .moltenvk }
+                            if vm.status.hasMoltenVKBackup || vm.status.hasPatchedMoltenVK {
+                                Button("Restore Stock MoltenVK…") { pendingUndo = .moltenvk }
                             }
                             if vm.status.hasD3DMetalBackup {
                                 Button("Restore Stock D3DMetal…") { pendingUndo = .d3dmetal }
@@ -2441,9 +2441,9 @@ struct ContentView: View {
                     .disabled(vm.isBusy)
                 Toggle("D3DMetal NVIDIA RTX Spoofing", isOn: $vm.toggleNvidiaSpoof)
                     .disabled(vm.isBusy)
-                Toggle("DXMT Async Presentation (VSync Off)", isOn: $vm.toggleDXMTAsyncPresent)
-                    .disabled(vm.isBusy)
-                    .help("Sets DXMT_ASYNC_PRESENT=1 in bottles to opt in to HedgehogWSI's decoupled latest-frame presenter when using a patched DXMT build (no-op on stock DXMT).")
+                Toggle("Decoupled MoltenVK Presentation (VSync Off)", isOn: $vm.toggleDecoupledMoltenVK)
+                    .disabled(vm.isBusy || !vm.status.hasPatchedMoltenVK)
+                    .help("Sets MVK_CONFIG_DECOUPLED_PRESENTATION=1 in bottles to remove Core Animation's VSync-off cap for Vulkan, DXVK, and WineD3D Vulkan games (requires HedgehogWSI MoltenVK installed).")
                 Toggle("Fullscreen Cursor Lock", isOn: $vm.toggleFullscreenCursorLock)
                     .disabled(vm.isBusy)
                     .help("Sets CaptureDisplaysForFullscreen=Y in existing bottles and new-bottle templates to stop the cursor from flashing in fullscreen games (keeps native Apple cursor; may block Cmd+Tab while fullscreen).")
